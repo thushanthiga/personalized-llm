@@ -8,6 +8,7 @@ import os
 import json
 import asyncio
 import httpx
+from datetime import datetime
 from pathlib import Path
 from typing import AsyncGenerator, Optional
 
@@ -19,6 +20,7 @@ from pydantic import BaseModel
 from ingest import ingest_file, ingest_url, ingest_text
 from retriever import Retriever
 from sql_agent import SQLAgent
+from web_search import AsyncWebSearch
 
 app = FastAPI(title="RAG-SLM API")
 
@@ -101,7 +103,7 @@ async def stream_ollama(model: str, messages: list, system: str) -> AsyncGenerat
         "model": model,
         "messages": messages,
         "stream": True,
-        "options": {"temperature": 0.7, "num_ctx": 4096},
+        "options": {"temperature": 0.1, "num_ctx": 4096},
     }
     if system:
         payload["system"] = system
@@ -138,16 +140,18 @@ async def generate_ollama_nonstream(model: str, messages: list, system: str) -> 
         return r.json().get("message", {}).get("content", "")
 
 async def classify_query(model: str, message: str, schema_context: str) -> str:
-    """Classify the user query as 'sql' or 'rag' based on DB context."""
+    """Classify the user query as 'sql', 'rag', or 'web'."""
     prompt = (
-        f"You are a router. Based on the Database Schema and Documentation below, decide if this question should be answered by querying the SQL database or searching through general documents.\n\n"
+        f"You are a router. Decide if this question should be answered by querying the SQL database, searching local documents (RAG), or searching the web for real-time info.\n\n"
         f"Database Context:\n{schema_context}\n\n"
         f"Question: {message}\n"
-        f"Output ONLY one word: 'sql' (if it requires specific DB lookups/stats) or 'rag' (if it is a general question or about documents)."
+        f"Output ONLY one word: 'sql', 'rag', or 'web' (for current events, news, or general real-time knowledge)."
     )
     res = await generate_ollama_nonstream(model, [{"role": "user", "content": prompt}], "You are a specialized routing assistant.")
     res = res.strip().lower()
-    return "sql" if "sql" in res else "rag"
+    if "sql" in res: return "sql"
+    if "web" in res: return "web"
+    return "rag"
 
 # ── Routes ───────────────────────────────────────────────────────────────────
 
@@ -233,10 +237,13 @@ async def chat(req: ChatRequest):
     RAG or Text-to-SQL chat endpoint with optional automatic routing.
     """
     mode = req.mode
-    if mode == "auto" and sql_agent_instance.engine:
-        # Automatic routing if DB exists
-        schema_context = sql_agent_instance.get_schema_context()
+    current_time = datetime.now().strftime("%A, %B %d, %Y %I:%M %p")
+
+    if mode == "auto":
+        # Always use the smart classifier to decide between SQL, RAG, and Web
+        schema_context = sql_agent_instance.get_schema_context() if sql_agent_instance.engine else "No database connected."
         mode = await classify_query(req.model, req.message, schema_context)
+        # Note: If classify_query returns 'sql' but no engine, it will fall through to error below
 
     if mode == "sql":
         if not sql_agent_instance.engine:
@@ -244,63 +251,163 @@ async def chat(req: ChatRequest):
             
         schema_context = sql_agent_instance.get_schema_context()
         sql_prompt = (
-            f"You are a SQL generator. Based on the schema and documentation below, generate ONLY a valid SQL SELECT query to answer the user's question.\n"
-            f"Database Context:\n{schema_context}\n\n"
+            f"You are a SQL generator for a recruitment database. Based on the schema context below, generate ONLY a valid SQL SELECT query to answer the user's question.\n\n"
+            f"Schema Context:\n{schema_context}\n\n"
             f"Question: {req.message}\n"
-            f"Output ONLY the SQL string. Do not use Markdown formatting or backticks. Do not explain anything."
+            f"Rules:\n"
+            f"1. Output ONLY the SQL string.\n"
+            f"2. Use exact table and column names.\n"
+            f"3. Do not include any explanations, markers, or preamble.\n"
         )
         
         # 1. Ask Model for SQL query
-        raw_query = await generate_ollama_nonstream(req.model, [{"role":"user", "content": sql_prompt}], "You are a specialized SQL generator. Output exact queries only.")
-        clean_query = raw_query.replace("```sql", "").replace("```", "").strip()
+        raw_query = await generate_ollama_nonstream(req.model, [{"role":"user", "content": sql_prompt}], "You are a specialized SQL generator.")
+        clean_query = sql_agent_instance.clean_sql(raw_query)
         
         # 2. Execute it via SQLAgent (which runs safety checks)
         exec_result = sql_agent_instance.execute_query(clean_query)
         
+        # Self-correction loop: if a column was missing, try one more time with the hint
+        if "Execution Error: Missing column" in exec_result:
+            retry_msg = (
+                f"The previous query failed with this error: {exec_result}\n"
+                f"Please generate the CORRECTED SQL SELECT query using only the available columns listed in the error. Output ONLY the SQL."
+            )
+            raw_query = await generate_ollama_nonstream(req.model, [{"role":"user", "content": retry_msg}], "You are a SQL debugger.")
+            clean_query = sql_agent_instance.clean_sql(raw_query)
+            exec_result = sql_agent_instance.execute_query(clean_query)
+
         # 3. Stream final natural language response based on the DB result
+        final_system = (
+            "You are a helpful database assistant. Use the provided SQL result to answer the user's question directly. "
+            "CRITICAL: Never tell the user to 'run the query' themselves. You have already run it. Just give them the information."
+        )
         final_prompt = (
-            f"The user asked: {req.message}\n"
-            f"I ran this SQL query: {clean_query}\n"
-            f"The DB returned:\n{exec_result}\n\n"
-            f"Based on these results, provide a conversational and helpful answer to the user's original question."
+            f"User Question: {req.message}\n"
+            f"Generated Query: {clean_query}\n"
+            f"Database Result: {exec_result}\n\n"
+            f"Final Answer:"
         )
         messages = [{"role": "user", "content": final_prompt}]
         
         async def sql_event_stream():
-            yield f"data: {json.dumps({'type': 'sources', 'sources': [{'source': 'Generated SQL', 'text': clean_query, 'score': 'DB'}]})}\n\n"
-            async for chunk in stream_ollama(req.model, messages, "You are a helpful database assistant."):
+            # Send the (possibly corrected) query as a source
+            yield f"data: {json.dumps({'type': 'sources', 'sources': [{'source': 'Auto-Generated SQL', 'text': clean_query, 'score': 'DB'}]})}\n\n"
+            async for chunk in stream_ollama(req.model, messages, final_system):
                 yield chunk
                 
         return StreamingResponse(sql_event_stream(), media_type="text/event-stream")
 
     # 1. Retrieve relevant context
-    context_docs = retriever.query(req.message, collection=req.collection, top_k=req.top_k)
+    context_docs = []
+    is_web = (mode == "web")
+    
+    # --- MULTI-AGENT ROUTER ---
+    is_weather = any(k in req.message.lower() for k in ["weather", "temp", "climate", "rain", "forecast"])
+    is_date_time = any(k in req.message.lower() for k in ["date", "time", "clock", "what day", "what month", "today"])
+    
+    context_docs = []
+    agent_name = "General"
+
+    if is_web:
+        # 1. TIME AGENT (Strictly local, no web)
+        if is_date_time and not is_weather:
+            agent_name = "Time Agent"
+            is_web = False # Stop web search
+            print(f"--- ROUTING TO: {agent_name} (Using System Clock) ---")
+        
+        # 2. WEATHER AGENT (Forced reputable domains)
+        elif is_weather:
+            agent_name = "Weather Agent"
+            web_engine = AsyncWebSearch(max_results=req.top_k)
+            # Add site: restrictions to the query to force reputable domains
+            weather_query = f"{req.message} site:weather.com OR site:accuweather.com OR site:bbc.com"
+            context_docs = await web_engine.search_and_read(weather_query, max_read=2)
+            print(f"--- ROUTING TO: {agent_name} (Forcing Reputable Domains) ---")
+
+        # 3. GENERAL WEB AGENT
+        else:
+            agent_name = "Web Agent"
+            web_engine = AsyncWebSearch(max_results=req.top_k)
+            # Subject locking for follow-ups
+            search_query = req.message
+            if req.history:
+                first_msg = next((m["content"] for m in req.history if m["role"] == "user"), "")
+                search_query = f"{req.message} regarding {first_msg}"
+            
+            context_docs = await web_engine.search_and_read(search_query, max_read=2)
+            print(f"--- ROUTING TO: {agent_name} (Deep Scrape) ---")
+
+    if mode == "rag" or mode == "auto":
+        context_docs = retriever.query(req.message, collection=req.collection, top_k=req.top_k)
+        
+        # Fallback to web if no RAG results or scores are not high enough
+        # Raised threshold to 0.5 to be more skeptical of old documents for potential web queries
+        max_score = max([d["score"] for d in context_docs]) if context_docs else 0
+        if max_score < 0.5:
+            is_web = True
+
+    if is_web and not context_docs and not is_date_time:
+        # Fallback if specific agent failed to find docs
+        web_engine = AsyncWebSearch(max_results=req.top_k)
+        context_docs = await web_engine.search_and_read(req.message, max_read=1)
+
     context_text = "\n\n---\n\n".join(
-        f"[Source: {d['source']}]\n{d['text']}" for d in context_docs
+        f"[Source {i+1}: {d['source']}]\n{d['text']}" for i, d in enumerate(context_docs)
     )
 
     # 2. Build system prompt
-    system = req.system_prompt or (
-        "You are a helpful assistant that answers questions based on the provided context. "
-        "Be concise, accurate, and conversational. If the answer is not in the context, say so honestly."
+    time_context = (
+        f"--- SYSTEM CLOCK ---\n"
+        f"Current Time: {current_time}\n"
+        f"Rule: Trust this clock over any conflicting dates in documents or search results.\n"
+        f"--------------------\n\n"
     )
+    
+    default_base = (
+        "You are a helpful assistant that answers questions based on the provided context. "
+        "Be concise, accurate, and conversational."
+    )
+    if is_web:
+        default_base = (
+            "You are a ChatGPT-style Research Assistant. Your goal is to provide a comprehensive, structured answer based on the search results. "
+            f"--- CRITICAL INSTRUCTIONS FOR RESPONSE ---\n"
+            f"1. You are a PURE ANSWER MACHINE. Provide ONLY the direct answer.\n"
+            f"2. TRUST THE SYSTEM CLOCK: Today is {current_time}. If any search results mention a different date (like March or April), THEY ARE WRONG. Ignore them completely.\n"
+            f"3. FOLLOW-UP PRIORITY: Pay absolute attention to the user's latest request.\n"
+            f"4. INLINE CITATIONS: Use [1], [2], etc. to cite your sources.\n"
+            f"5. NO META-TALK: No 'Based on...', no 'The user asked...'.\n"
+            f"6. BE CONCISE: Give the answer in one or two short sentences."
+        )
+    
+    base_system = req.system_prompt or default_base
+    system = time_context + base_system
 
     # 3. Build message history
+    # For small models, limit history when doing heavy web-search to avoid context overflow
+    history_limit = 5 if is_web else 10
     messages = []
-    for turn in req.history[-10:]:  # last 10 turns for context window
-        messages.append({"role": turn["role"], "content": turn["content"]})
+    for turn in req.history[-history_limit:]:
+        # SANITIZE: Ensure content exists and is a string to avoid 400 errors
+        content = turn.get("content")
+        if content and isinstance(content, str) and content.strip():
+            messages.append({"role": turn["role"], "content": content.strip()})
         
-    # Inject context into the user's current message instead of system prompt
-    # to ensure small models reliably pay attention to it.
-    user_content = req.message
+    # Inject context into the user's current message
+    user_content = f"[SYSTEM: Today is {current_time}]\n\n{req.message}"
     if context_text:
+        header = "VERIFIED WEB CONTEXT:" if is_web else "LOCAL DOCUMENT CONTEXT:"
+        instruction = (
+            f"Using the verified context below, answer the user's question directly. "
+            f"IMPORTANT: Today's date is {current_time}. "
+            "Ignore any historical data or social media posts. Focus on facts and numbers (like temperatures or rates)."
+        )
         user_content = (
-            f"Context information is below.\n"
-            f"---------------------\n"
+            f"--- {header} ---\n"
             f"{context_text}\n"
-            f"---------------------\n"
-            f"Given the context information and no prior knowledge, answer the following question:\n"
-            f"{req.message}"
+            f"---------------------\n\n"
+            f"RULE: Be a PURE ANSWER MACHINE. No meta-talk. No hashtags.\n"
+            f"USER QUESTION: {req.message}"
         )
         
     messages.append({"role": "user", "content": user_content})

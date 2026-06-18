@@ -323,7 +323,9 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     vertical-align: middle;
+    text-decoration: none;
   }
+  .source-chip:hover { border-color: var(--accent); color: var(--accent); }
   .source-chip .score {
     color: var(--accent);
     margin-left: 4px;
@@ -494,6 +496,7 @@
         <label for="chat-mode" style="font-size: 11px; color: var(--accent); font-weight: 600;">Response Mode</label>
         <select id="chat-mode" style="width: 100%; cursor: pointer;">
           <option value="auto" selected>Auto (Smart Router)</option>
+          <option value="web">Web Search (Real-time)</option>
           <option value="sql">Database (SQL Mode)</option>
           <option value="rag">Documents (RAG Mode)</option>
         </select>
@@ -520,7 +523,7 @@
     <!-- System prompt -->
     <div class="sidebar-section" style="flex:1">
       <div class="sidebar-title">System Prompt</div>
-      <textarea id="sys-prompt">You are a helpful assistant that answers questions based on the provided context. Be concise, accurate, and conversational. If the answer is not in the context, say so.</textarea>
+      <textarea id="sys-prompt">You are a helpful assistant that answers questions based on the provided context. Be concise, accurate, and conversational.</textarea>
     </div>
 
   </div>
@@ -967,7 +970,13 @@ async function sendMessage() {
               const sDiv = document.createElement('div');
               sDiv.className = 'sources';
               sDiv.innerHTML = `<div class="sources-label">Sources</div>` +
-                sources.map(s => `<span class="source-chip" title="${escapeHtml(s.text)}">${escapeHtml(s.source)}<span class="score">${s.score}</span></span>`).join('');
+                sources.map(s => {
+                  const isUrl = s.source.startsWith('http');
+                  const label = isUrl ? s.source.replace(/^https?:\/\/(www\.)?/, '').split('/')[0] : s.source;
+                  return isUrl 
+                    ? `<a href="${s.source}" target="_blank" class="source-chip" title="${escapeHtml(s.text)}">${escapeHtml(label)}<span class="score">${s.score}</span></a>`
+                    : `<span class="source-chip" title="${escapeHtml(s.text)}">${escapeHtml(s.source)}<span class="score">${s.score}</span></span>`;
+                }).join('');
               bubble.appendChild(sDiv);
             }
           }

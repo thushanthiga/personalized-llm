@@ -11,3 +11,8 @@ wheels/
 
 # Large model files
 models/
+*.gguf
+*.arrow
+backend/data/chromadb/
+.DS_Store
+.env

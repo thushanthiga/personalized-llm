@@ -42,33 +42,45 @@ class SQLAgent:
             
         return "\n\n".join(schema)
 
+    def clean_sql(self, query: str) -> str:
+        """Clean LLM-generated SQL by removing markdown markers and extra chatter."""
+        # 1. Remove markdown code blocks if present
+        query = re.sub(r'```sql\s*', '', query, flags=re.IGNORECASE)
+        query = re.sub(r'```\s*', '', query)
+        
+        # 2. Find the first SELECT and the last (optional) semicolon
+        match = re.search(r'(SELECT.*)', query, re.IGNORECASE | re.DOTALL)
+        if match:
+            query = match.group(1)
+        
+        # 3. Basic whitespace cleanup
+        query = query.strip()
+        return query
+
     def is_safe_query(self, query: str) -> Tuple[bool, str]:
         """Strictly validate that the query is read-only (SELECT)."""
-        clean_query = query.strip()
+        clean_query = self.clean_sql(query)
         if not clean_query:
-            return False, "Empty query."
+            return False, "Error: Could not extract a valid SQL query from the response."
             
-        # Strip comments that might hide malicious commands
-        clean_query = re.sub(r'--.*$', '', clean_query, flags=re.MULTILINE)
-        clean_query = re.sub(r'/\*.*?\*/', '', clean_query, flags=re.DOTALL)
-        clean_query = clean_query.strip()
+        # Strip comments for safety analysis
+        analysis_query = re.sub(r'--.*$', '', clean_query, flags=re.MULTILINE)
+        analysis_query = re.sub(r'/\*.*?\*/', '', analysis_query, flags=re.DOTALL)
+        analysis_query = analysis_query.strip().upper()
         
         # Check explicit start
-        if not clean_query.upper().startswith("SELECT"):
+        if not analysis_query.startswith("SELECT"):
             return False, "Security Error: Only SELECT queries are permitted."
             
-        # Check for multiple statements separated by semicolon
-        # We allow a semicolon at the very end, but nowhere else
-        parts = [p.strip() for p in clean_query.split(';') if p.strip()]
+        # Check for multiple statements
+        parts = [p.strip() for p in analysis_query.split(';') if p.strip()]
         if len(parts) > 1:
             return False, "Security Error: Multiple SQL statements are not allowed."
             
-        # Optional basic keyword block list just to be paranoid
+        # Forbidden keywords
         forbidden = ["INSERT", "UPDATE", "DELETE", "DROP", "ALTER", "TRUNCATE", "REPLACE", "CREATE", "GRANT", "REVOKE"]
-        upper_query = clean_query.upper()
-        # Find exact word matches to avoid blocking 'select drop_column from...' if that happened
         for kw in forbidden:
-            if re.search(r'\b' + kw + r'\b', upper_query):
+            if re.search(r'\b' + kw + r'\b', analysis_query):
                 return False, f"Security Error: Forbidden keyword '{kw}' detected. Only read operations allowed."
 
         return True, ""
@@ -78,37 +90,46 @@ class SQLAgent:
         if not self.engine:
             return "Error: No database connected."
             
-        is_safe, err_msg = self.is_safe_query(query)
+        # First clean the query
+        cleaned_query = self.clean_sql(query)
+        
+        is_safe, err_msg = self.is_safe_query(cleaned_query)
         if not is_safe:
             return err_msg
             
         # Enforce limit implicitly if not present
-        if "LIMIT " not in query.upper():
-            query = f"{query.rstrip(';')} LIMIT {limit};"
+        exec_query = cleaned_query
+        if "LIMIT " not in exec_query.upper():
+            exec_query = f"{exec_query.rstrip(';')} LIMIT {limit};"
             
         try:
             with self.engine.connect() as conn:
-                result = conn.execute(text(query))
+                result = conn.execute(text(exec_query))
                 rows = result.fetchall()
                 cols = result.keys()
                 
                 if not rows:
                     return "Result: No rows found."
                     
-                # Format as a simple markdown table-like structure or JSON
-                # Returning JSON string is compact for LLM
                 output = []
                 for row in rows:
-                    # Convert row to dict
                     row_dict = dict(zip(cols, row))
-                    # simple string rep
                     output.append(str(row_dict))
                     
-                # Truncate string if absolutely massive just in case
                 res_str = "\n".join(output)
                 if len(res_str) > 8000:
                     res_str = res_str[:8000] + "\n... (truncated)"
                 return f"Execution successful. Returned {len(rows)} rows:\n{res_str}"
                 
         except SQLAlchemyError as e:
+            err_str = str(e).lower()
+            # If it's a "no such column" error, try to provide help
+            if "no such column" in err_str or "unknown column" in err_str:
+                # Find which table was involved
+                for table_name in self.metadata.tables.keys():
+                    if table_name.lower() in cleaned_query.lower():
+                        table = self.metadata.tables[table_name]
+                        available = [c.name for c in table.columns]
+                        return f"Execution Error: Missing column in table '{table_name}'. Available columns are: {', '.join(available)}"
+            
             return f"Execution Error: {str(e.__class__.__name__)} - {str(e)}"

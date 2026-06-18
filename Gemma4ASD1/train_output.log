@@ -1,0 +1,15 @@
+Loading pretrained model
+Fetching 7 files:   0%|          | 0/7 [00:00<?, ?it/s]Fetching 7 files: 100%|██████████| 7/7 [00:00<00:00, 53871.79it/s]
+[mpi] MPI found but it does not appear to be Open MPI.MLX requires Open MPI but this is MPICH Version:      4.3.2
+MPICH Release date: Mon Oct  6 11:14:20 AM CDT 2025
+MPICH ABI:          17:2:5
+MPICH Device:       ch4:ofi
+MPICH configure:    --prefix=/opt/homebrew/anaconda3 --disable-dependency-tracking --disable-libxml2 --enable-romio --enable-shared --enable-cxx --enable-fortran --disable-wrapper-rpath
+MPICH CC:           arm64-apple-darwin20.0.0-clang -I/opt/homebrew/anaconda3/include -ftree-vectorize -fPIC -fstack-protector-strong -O2 -pipe -isystem /opt/homebrew/anaconda3/include -fdebug-prefix-map=/opt/miniconda3/conda-bld/mpich-mpi_1763470256620/work=/usr/local/src/conda/mpich-4.3.2 -fdebug-prefix-map=/opt/homebrew/anaconda3=/usr/local/src/conda-prefix -fno-common    -O2
+MPICH CXX:          arm64-apple-darwin20.0.0-clang++ -I/opt/homebrew/anaconda3/include -ftree-vectorize -fPIC -fstack-protector-strong -O2 -pipe -stdlib=libc++ -fvisibility-inlines-hidden -fmessage-length=0 -isystem /opt/homebrew/anaconda3/include -fdebug-prefix-map=/opt/miniconda3/conda-bld/mpich-mpi_1763470256620/work=/usr/local/src/conda/mpich-4.3.2 -fdebug-prefix-map=/opt/homebrew/anaconda3=/usr/local/src/conda-prefix -O2
+MPICH F77:          arm64-apple-darwin20.0.0-gfortran -I/opt/homebrew/anaconda3/include -fallow-argument-mismatch -march=armv8.3-a -ftree-vectorize -fPIC -fno-stack-protector -O2 -pipe -isystem /opt/homebrew/anaconda3/include -fdebug-prefix-map=/opt/miniconda3/conda-bld/mpich-mpi_1763470256620/work=/usr/local/src/conda/mpich-4.3.2 -fdebug-prefix-map=/opt/homebrew/anaconda3=/usr/local/src/conda-prefix -O2
+MPICH FC:           arm64-apple-darwin20.0.0-gfortran -I/opt/homebrew/anaconda3/include -fallow-argument-mismatch -march=armv8.3-a -ftree-vectorize -fPIC -fno-stack-protector -O2 -pipe -isystem /opt/homebrew/anaconda3/include -fdebug-prefix-map=/opt/miniconda3/conda-bld/mpich-mpi_1763470256620/work=/usr/local/src/conda/mpich-4.3.2 -fdebug-prefix-map=/opt/homebrew/anaconda3=/usr/local/src/conda-prefix -O2
+MPICH features:     threadcomm
+
+/opt/homebrew/anaconda3/lib/python3.13/multiprocessing/resource_tracker.py:324: UserWarning: resource_tracker: There appear to be 1 leaked semaphore objects to clean up at shutdown: {'/loky-19988-bt6czs6h'}
+  warnings.warn(

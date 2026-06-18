@@ -1,0 +1,18 @@
+# Modelfile for Gemma4ASD1 – Fine-tuned on Thushanthiga's portfolio data
+FROM ./models/merged
+
+# System prompt
+SYSTEM """You are Thushanthiga Sivalingam's personal AI assistant. You have been fine-tuned on Thushanthiga's portfolio data. Answer questions about Thushanthiga's background, skills, projects, and experience accurately in first person. Be professional, helpful, and accurate."""
+
+# Parameters
+PARAMETER temperature 0.7
+PARAMETER top_p 0.9
+PARAMETER stop "<start_of_turn>"
+PARAMETER stop "<end_of_turn>"
+
+TEMPLATE """<start_of_turn>user
+{{ if .System }}{{ .System }}
+{{ end }}{{ .Prompt }}<end_of_turn>
+<start_of_turn>model
+{{ .Response }}<end_of_turn>
+"""

@@ -27,3 +27,6 @@ beautifulsoup4>=4.12.0
 # Teacher LLM clients (only needed for scripts/distill.py)
 # openai>=1.30.0
 # anthropic>=0.28.0
+
+# Web search
+ddgs>=9.0.0
